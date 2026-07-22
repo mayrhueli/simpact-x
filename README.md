@@ -2,6 +2,8 @@
 
 **Local SHAP-based explanation via the SIMPACT-X self-correcting regeneration loop.**
 
+<img src="docs/logo.png" class="dark-light" align="left" width="200px" style="padding: 5px 20px 10px 20px;"/>
+
 simpactx computes local SHAP values for a test instance, finds representative
 training prototypes via KMeans, and synthesises a grounded natural-language
 explanation through a self-correcting LLM loop with EF validation and critic scoring.
