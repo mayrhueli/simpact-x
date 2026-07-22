@@ -13,13 +13,6 @@ class SHAPResult:
     feature_names: list[str]
     instance_index: int
 
-    def top_features(self, k: int = 3) -> list[tuple[str, float]]:
-        """Return the k features with largest |local SHAP value|, sorted descending."""
-        ranked = sorted(
-            self.local_values.items(), key=lambda kv: abs(kv[1]), reverse=True
-        )
-        return ranked[:k]
-
 
 def compute_shap(
     predict_fn,

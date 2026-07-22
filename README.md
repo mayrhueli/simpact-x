@@ -143,3 +143,13 @@ for round in range(max_rounds):
   "top_k": 3
 }
 ```
+
+## Citing
+
+If you are using SIMPACT-X please cite:
+```
+TODO
+Elisabeth Mayrhuber and Stephan Winkler
+ECPLF Paper
+DOI: 12.3456/cool-stuff TODO!
+```

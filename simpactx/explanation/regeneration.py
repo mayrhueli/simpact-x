@@ -54,7 +54,7 @@ def build_shap_explanation_prompt(
     """Build the base prompt for local SHAP explanation generation.
 
     Optionally enriches the prompt with:
-    - sr_explanation: the globally faithful SR description (from the ECXAI
+    - sr_explanation: the globally faithful SR description (from the symex
       refinement loop), giving the LLM a verified mechanistic backbone.
     - prototypes: nearest training examples for contextualisation.
     """
@@ -71,7 +71,7 @@ def build_shap_explanation_prompt(
     if predicted_value is not None:
         parts.append(f"Predicted value: {predicted_value:.4f}\n")
 
-    # Mechanistic backbone from the SR refinement loop (ECXAI → SIMPACT-X bridge).
+    # Mechanistic backbone from the SR refinement loop (symex → SIMPACT-X bridge).
     if sr_explanation:
         parts.append(
             "Mathematically validated global model explanation:\n"
@@ -162,7 +162,7 @@ def regeneration_loop(
     computed deterministically from SHAP: direction errors and missing top-k
     features are fed back verbatim so the LLM can correct them.
 
-    sr_explanation: globally faithful SR description from the ECXAI refinement
+    sr_explanation: globally faithful SR description from the symex refinement
       loop.  When provided, it is embedded in the prompt as a mechanistic
       backbone.
     prototypes: nearest training examples (from find_prototypes) for context.

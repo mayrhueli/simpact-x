@@ -1,4 +1,4 @@
-"""Integration tests for the ECXAI→SIMPACT-X bridge in regeneration_loop.
+"""Integration tests for the symex→SIMPACT-X bridge in regeneration_loop.
 
 Verifies that sr_explanation and prototypes are embedded in the prompt,
 and that the regeneration loop behaves correctly when used with the full
