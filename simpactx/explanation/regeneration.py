@@ -50,6 +50,7 @@ def build_shap_explanation_prompt(
     top_k: int = 3,
     sr_explanation: str | None = None,
     prototypes=None,           # list[Prototype] from simpactx.impact.prototypes
+    target_unit: str = "",
 ) -> str:
     """Build the base prompt for local SHAP explanation generation.
 
@@ -82,17 +83,21 @@ def build_shap_explanation_prompt(
     parts.append("Feature attributions (local SHAP):\n" + "\n".join(shap_lines) + "\n")
 
     if prototypes:
+        # Show only the top-k SHAP features in each prototype to keep the sentence focused.
+        top_feat_names = [name for name, _ in ranked[:max(top_k, 3)]]
+        unit_str = f" {target_unit}" if target_unit else ""
         proto_lines = []
         for i, p in enumerate(prototypes, start=1):
             fvals = ", ".join(
-                f"{name}={p.feature_values[name]:.3f}" for name in feature_names
+                f"{name}={p.feature_values[name]:.2f}"
+                for name in top_feat_names
                 if name in p.feature_values
             )
             proto_lines.append(
-                f"  Prototype {i} (similarity distance={p.distance_to_instance:.3f}): "
-                f"{fvals} → target={p.target_value:.3f}"
+                f"  Example {i} (distance {p.distance_to_instance:.2f}): "
+                f"{fvals}, outcome {p.target_value:.1f}{unit_str}"
             )
-        parts.append("Nearest training prototypes:\n" + "\n".join(proto_lines) + "\n")
+        parts.append("Similar training examples:\n" + "\n".join(proto_lines) + "\n")
 
     parts.append(
         "Task: Write one plain-prose paragraph for a non-expert reader explaining "

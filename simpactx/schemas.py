@@ -6,7 +6,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 
-# ── SHAP ───────────────────────────────────────────────────────────────────────
+# ── SHAP ───────────────────────────────────────────────────────────────────────────────
 
 class SHAPRequest(BaseModel):
     expression_str: str            # SR expression evaluated as predict_fn
@@ -22,7 +22,7 @@ class SHAPResponse(BaseModel):
     local_values: dict[str, float]
 
 
-# ── Prototypes ─────────────────────────────────────────────────────────────────
+# ── Prototypes ───────────────────────────────────────────────────────────────────────────
 
 class PrototypesRequest(BaseModel):
     X_train: list[list[float]]
@@ -30,6 +30,10 @@ class PrototypesRequest(BaseModel):
     instance: list[float]
     feature_names: list[str]
     k: int = 3
+    shap_local: Optional[dict[str, float]] = None
+    top_k_shap: int = 8
+    groups: Optional[list] = None
+    instance_group: Optional[str] = None
 
 
 class PrototypeItem(BaseModel):
@@ -39,7 +43,7 @@ class PrototypeItem(BaseModel):
     distance_to_instance: float
 
 
-# ── Local explanation (regeneration loop) ──────────────────────────────────────
+# ── Local explanation (regeneration loop) ─────────────────────────────────────────────
 
 class LocalExplainRequest(BaseModel):
     shap_local: dict[str, float]

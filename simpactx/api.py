@@ -83,6 +83,10 @@ def prototypes_endpoint(body: PrototypesRequest) -> list[PrototypeItem]:
             instance=instance,
             feature_names=body.feature_names,
             k=body.k,
+            shap_importances=body.shap_local,
+            top_k_shap=body.top_k_shap,
+            groups=body.groups,
+            instance_group=body.instance_group,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

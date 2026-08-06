@@ -27,11 +27,10 @@ services:
       - "11436:11434"
     volumes:
       - ollama-local-data:/root/.ollama
-      - ./llm/local/Modelfile:/modelfiles/Modelfile:ro
     environment:
       - OLLAMA_HOST=0.0.0.0
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      test: ["CMD", "ollama", "list"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -50,8 +49,7 @@ services:
     ports:
       - "8001:8001"
     env_file:
-      - path: .env
-        required: false
+      .env
     environment:
       - LOCAL_LLM_BASE_URL=http://local-llm:11434
       - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-llama3-local}
@@ -64,7 +62,15 @@ services:
     depends_on:
       local-llm:
         condition: service_healthy
+    networks:
+      - default
+      - veritas-net
     restart: unless-stopped
 
 volumes:
   ollama-local-data:
+
+networks:
+  veritas-net:
+    external: true
+    name: veritas-net
