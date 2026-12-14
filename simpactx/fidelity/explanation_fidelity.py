@@ -1,26 +1,20 @@
-"""Explanation Fidelity (EF): does the natural-language text faithfully
-reproduce the SHAP attribution of the model?
+"""Explanation Fidelity (EF): does the text reproduce the SHAP attribution?
 
-Sub-scores
-----------
-direction_accuracy (D_acc) : fraction of mentioned features whose stated
-                             direction (up/down) matches the local SHAP sign.
-top_k_coverage (C_k)       : fraction of the top-k |SHAP| features that are
-                             mentioned anywhere in the text.
-rank_correlation (rho_text): Spearman correlation between the order of first
-                             mention in the text and the |SHAP| ranking.
+direction_accuracy  fraction of mentioned features whose stated direction
+                    (up/down) matches the sign of the local SHAP value
+top_k_coverage      fraction of the top-k |SHAP| features mentioned in the text
+rank_correlation    Spearman correlation between order of first mention and
+                    |SHAP| ranking
 
-composite EF = ( D_acc + C_k + (rho_text+1)/2 ) / 3   in [0, 1]
+composite = (direction_accuracy + top_k_coverage + (rank_correlation + 1) / 2) / 3
 
-Known limitation (paper, L1): direction extraction uses regex over a fixed
-character window — it fails on negation patterns ("not lower" reads as down)
-and on non-English text.
+Directions are found by regex in a fixed character window, so negations
+("not lower" reads as down) and non-English text are not handled.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass
 
 import numpy as np
 from scipy.stats import spearmanr
@@ -55,22 +49,19 @@ class EFResult:
     rank_correlation: float
     composite: float
     k: int
-    directions: dict[str, Optional[str]] = field(default_factory=dict)
-    mentioned_features: list[str] = field(default_factory=list)
-    wrong_direction_features: list[str] = field(default_factory=list)
-    missing_top_k_features: list[str] = field(default_factory=list)
+    wrong_direction_features: list[str]
+    missing_top_k_features: list[str]
 
 
 def _feature_pattern(name: str) -> re.Pattern:
-    # Allow "wall_area" to match "wall area" as well.  Note: re.escape does
-    # not escape underscores (Python >= 3.7), so replace them directly.
+    # "wall_area" also matches "wall area"
     escaped = re.escape(name).replace("_", "[_ ]")
     return re.compile(r"\b" + escaped + r"\b", re.IGNORECASE)
 
 
 def find_mentions(text: str, feature_names: list[str]) -> dict[str, int]:
     """Position of the first mention of each feature; absent features omitted."""
-    mentions: dict[str, int] = {}
+    mentions = {}
     for name in feature_names:
         m = _feature_pattern(name).search(text)
         if m:
@@ -82,14 +73,10 @@ def extract_feature_directions(
     text: str,
     feature_names: list[str],
     window: int = DEFAULT_WINDOW,
-) -> dict[str, Optional[str]]:
-    """Extract stated direction per feature via regex over a fixed character
-    window around the first mention.  Returns "up", "down", or None.
-
-    Limitation L1: negations within the window are not handled — "not lower"
-    is read as "down".
-    """
-    directions: dict[str, Optional[str]] = {}
+) -> dict[str, str | None]:
+    """Stated direction per feature ("up", "down" or None), from the direction
+    words in a character window around the first mention."""
+    directions = {}
     for name in feature_names:
         m = _feature_pattern(name).search(text)
         if not m:
@@ -101,12 +88,11 @@ def extract_feature_directions(
         segment = text[start:end]
         anchor = m.start() - start
 
-        # In English prose the direction verb almost always follows the
-        # feature mention ("bmi increases ...").  Prefer forward matches;
-        # fall back to the short lookback only when nothing follows —
-        # otherwise the previous clause's verb wins on raw distance.
-        forward: list[tuple[int, str]] = []
-        backward: list[tuple[int, str]] = []
+        # The direction verb usually follows the feature ("bmi increases ...").
+        # Prefer matches after the mention; otherwise the verb of the previous
+        # clause would win on raw distance.
+        forward = []
+        backward = []
         for regex, label in ((_UP_RE, "up"), (_DOWN_RE, "down")):
             for km in regex.finditer(segment):
                 bucket = forward if km.start() >= anchor else backward
@@ -122,14 +108,14 @@ def extract_feature_directions(
 
 
 def direction_accuracy(
-    directions: dict[str, Optional[str]],
+    directions: dict[str, str | None],
     shap_local: dict[str, float],
 ) -> tuple[float, list[str]]:
-    """Accuracy over features with an extracted direction and non-zero SHAP.
-    Also returns the list of wrong-direction features (for feedback prompts)."""
+    """Accuracy over features with a stated direction and non-zero SHAP,
+    plus the features whose direction is wrong."""
     correct = 0
     total = 0
-    wrong: list[str] = []
+    wrong = []
     for name, stated in directions.items():
         if stated is None:
             continue
@@ -157,7 +143,7 @@ def top_k_coverage(
     shap_local: dict[str, float],
     k: int,
 ) -> tuple[float, list[str]]:
-    """Fraction of top-k |SHAP| features mentioned; plus the missing ones."""
+    """Fraction of the top-k |SHAP| features mentioned, plus the missing ones."""
     top = top_k_features(shap_local, k)
     if not top:
         return 0.0, []
@@ -169,8 +155,8 @@ def text_rank_correlation(
     mentions: dict[str, int],
     shap_local: dict[str, float],
 ) -> float:
-    """Spearman correlation between first-mention order and |SHAP| ranking,
-    restricted to mentioned features.  0.0 when fewer than 2 are mentioned."""
+    """Spearman correlation between first-mention order and |SHAP| ranking
+    over the mentioned features. 0.0 when fewer than 2 are mentioned."""
     common = [f for f in mentions if f in shap_local]
     if len(common) < 2:
         return 0.0
@@ -204,8 +190,6 @@ def compute_explanation_fidelity(
         rank_correlation=rho_text,
         composite=float(composite),
         k=k,
-        directions=directions,
-        mentioned_features=sorted(mentions, key=mentions.get),
         wrong_direction_features=wrong,
         missing_top_k_features=missing,
     )

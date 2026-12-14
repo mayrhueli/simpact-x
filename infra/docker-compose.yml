@@ -1,25 +1,8 @@
-version: "3.9"
-
-# simpactx standalone docker-compose
-#
-# Runs simpactx-api together with the Ollama LLM container it depends on:
-#   local-llm  — generates and critiques local SHAP explanations (SIMPACT-X)
-#
-# Ports exposed on the host:
-#   11436  local-llm Ollama
-#   8001   simpactx-api
-#
-# Usage:
-#   cp infra/.env.example infra/.env
-#   docker compose -f infra/docker-compose.yml up -d
-#   curl http://localhost:8001/health
+# simpactx-api with its Ollama container.
+#   docker compose -f infra/docker-compose.yml up -d --wait
+#   bash infra/bootstrap_models.sh
 
 services:
-
-  # ════════════════════════════════════════════════════════════════════════════
-  # Ollama LLM container
-  # ════════════════════════════════════════════════════════════════════════════
-
   local-llm:
     image: ollama/ollama:latest
     container_name: simpactx-local-llm
@@ -29,6 +12,12 @@ services:
       - ollama-local-data:/root/.ollama
     environment:
       - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_MAX_LOADED_MODELS=1
+      - OLLAMA_NUM_PARALLEL=1
+    deploy:
+      resources:
+        limits:
+          memory: 8g
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 30s
@@ -37,40 +26,20 @@ services:
       start_period: 60s
     restart: unless-stopped
 
-  # ════════════════════════════════════════════════════════════════════════════
-  # simpactx-api  (build context: ../ — the simpactx module root)
-  # ════════════════════════════════════════════════════════════════════════════
-
   simpactx-api:
-    build:
-      context: ..
-      dockerfile: Dockerfile
+    build: ..
     container_name: simpactx-api
     ports:
       - "8001:8001"
     env_file:
-      .env
+      - path: .env
+        required: false
     environment:
       - LOCAL_LLM_BASE_URL=http://local-llm:11434
-      - LOCAL_LLM_MODEL=${LOCAL_LLM_MODEL:-llama3-local}
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
-      interval: 20s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
     depends_on:
       local-llm:
         condition: service_healthy
-    networks:
-      - default
-      - veritas-net
     restart: unless-stopped
 
 volumes:
   ollama-local-data:
-
-networks:
-  veritas-net:
-    external: true
-    name: veritas-net

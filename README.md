@@ -4,152 +4,235 @@
 
 <img src="docs/logo.png" class="dark-light" align="left" width="200px" style="padding: 5px 20px 10px 20px;"/>
 
-simpactx computes local SHAP values for a test instance, finds representative
-training prototypes via KMeans, and synthesises a grounded natural-language
-explanation through a self-correcting LLM loop with EF validation and critic scoring.
 
-This module is self-contained. It has no runtime dependency on symex or veritas.
+For one instance, simpact-x computes KernelSHAP values and finds similar
+training rows (prototypes). An LLM turns them into one paragraph of plain
+text. The text is then checked against the SHAP values with the Explanation
+Fidelity score:
 
----
+    EF = (direction accuracy + top-k coverage + (rank correlation + 1) / 2) / 3
 
-## API Endpoints
+- direction accuracy: stated direction (increases/decreases) matches the SHAP sign
+- top-k coverage: the k most important features are mentioned
+- rank correlation: features are mentioned in order of importance
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/health` | Liveness probe |
-| POST | `/shap` | Compute global (mean \|SHAP\|) + local SHAP values |
-| POST | `/prototypes` | Find k nearest training prototypes |
-| POST | `/explain` | Run SIMPACT-X regeneration loop; returns local explanation + EF metrics |
-| POST | `/ef` | Compute EF metrics for a pre-generated explanation (post-hoc scoring) |
+If EF is below 0.7, the wrong directions and missing features are listed in
+the next prompt and the LLM writes the paragraph again, up to 3 rounds. The
+check is computed from the text, there is no second LLM.
 
-Full schema: see `simpactx/schemas.py` or `GET /docs` (OpenAPI).
+The model to explain is passed as a prediction function, or over REST as an
+expression string such as a symbolic regression result. A validated global
+explanation of the model (for example from symex) can be passed along and is
+then given to the LLM as background.
 
----
+The folder is called `simpact-x`, the Python package `simpactx`.
 
-## Quick Start
+## Install
 
-**Install:**
+Python 3.10 or newer.
+
 ```bash
 pip install -e ".[api]"
 ```
 
-**Run the API server:**
+The LLM is an Ollama model built from `infra/llm/local/Modelfile`:
+
 ```bash
-uvicorn simpactx.api:app --port 8001 --reload
+ollama pull llama3
+ollama create llama3-local -f infra/llm/local/Modelfile
 ```
 
-**Build the Docker image:**
+Or start everything in Docker (API on port 8001):
+
 ```bash
-docker build -t simpactx-api .
-docker run -p 8001:8001 \
-  -e LOCAL_LLM_BASE_URL=http://localhost:11436 \
-  simpactx-api
+docker compose -f infra/docker-compose.yml up -d --wait
+bash infra/bootstrap_models.sh
 ```
 
-**Run tests:**
+## Usage
+
+```python
+from sklearn.datasets import load_diabetes
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+
+from simpactx.explanation.regeneration import regeneration_loop
+from simpactx.impact.prototypes import find_prototypes
+from simpactx.impact.shap_calculator import compute_shap
+from simpactx.llm.client import OllamaClient
+
+data = load_diabetes()
+names = list(data.feature_names)
+X_train, X_test, y_train, y_test = train_test_split(data.data, data.target, random_state=42)
+model = LinearRegression().fit(X_train, y_train)
+
+shap = compute_shap(model.predict, X_train, X_test, instance_idx=0, feature_names=names)
+prototypes = find_prototypes(X_train, y_train, X_test[0], names, k=3)
+
+result = regeneration_loop(
+    shap_local=shap.local_values,
+    feature_names=names,
+    domain_context="Diabetes progression one year after baseline.",
+    explainer=OllamaClient(),
+    predicted_value=float(model.predict(X_test[:1])[0]),
+    prototypes=prototypes,
+)
+print(result.explanation)
+print(result.ef.composite, result.rounds_used)
+```
+
+The same steps over REST (`uvicorn simpactx.api:app --port 8001`):
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/health` | liveness |
+| POST | `/shap` | SHAP values for one instance of an expression |
+| POST | `/prototypes` | similar training rows |
+| POST | `/explain` | run the explanation loop |
+| POST | `/ef` | score an existing text |
+
+Request and response fields are in `simpactx/schemas.py` and under `/docs`.
+
+## Configuration
+
+| Variable | Default |
+|---|---|
+| `LOCAL_LLM_BASE_URL` | `http://localhost:11436` |
+| `LOCAL_LLM_MODEL` | `llama3-local` |
+| `LLM_TIMEOUT_SECONDS` | `120` |
+| `LLM_MAX_RETRIES` | `3` |
+
+## Tests
+
+The tests do not need Ollama: the LLM is replaced by a fake.
+
 ```bash
 pip install -e ".[dev]"
 pytest
-```
-
----
-
-## Package Layout
-
-```
-simpactx/
-├── impact/
-│   ├── shap_calculator.py      compute_shap() → SHAPResult (KernelExplainer)
-│   └── prototypes.py           find_prototypes() → list[Prototype]
-├── explanation/
-│   ├── regeneration.py         regeneration_loop() → RegenerationResult
-│   └── critic.py               run_critic() → CriticResult (LLM quality score)
-├── fidelity/
-│   ├── explanation_fidelity.py EFResult: direction_accuracy, top_k_coverage,
-│   │                           rank_correlation, composite
-│   └── model_fidelity.py       model-level fidelity metrics
-├── llm/
-│   ├── client.py               OllamaClient (local-llm endpoint)
-│   └── health.py               check_endpoint() → bool
-├── sr_eval.py                  evaluate_expression(expr_str, X, feature_names)
-├── schemas.py                  Pydantic request/response models
-└── api.py                      FastAPI application
-tests/
-```
-
----
-
-## Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `LOCAL_LLM_BASE_URL` | `http://local-llm:11434` | Ollama local-llm endpoint |
-| `LOCAL_LLM_MODEL` | `llama3-local` | Model name for local explanations |
-
----
-
-## SIMPACT-X Regeneration Loop
-
-```
-for round in range(max_rounds):
-    explanation = local_llm(shap_local, prototypes, sr_explanation, domain_context)
-
-    if use_validator:
-        ef = compute_ef(explanation, shap_local, feature_names)
-        if ef.composite < threshold → regenerate with EF feedback
-
-    if use_critic:
-        critique = critic_llm(explanation)
-        if critique.score < threshold → regenerate with critic feedback
-
-    return (explanation, converged=True)
-```
-
-**EFResult metrics:**
-- `direction_accuracy` — fraction of features with correct SHAP direction in text
-- `top_k_coverage` — fraction of top-k SHAP features mentioned
-- `rank_correlation` — Spearman ρ between text emphasis and SHAP rank
-- `composite` — weighted average of the three
-
----
-
-## `POST /shap` Request
-
-```json
-{
-  "expression_str": "3*x0 - 2*x1**2",
-  "feature_names": ["age", "bmi"],
-  "X_train": [[...], ...],
-  "X_test":  [[...], ...],
-  "instance_idx": 0,
-  "max_background": 100
-}
-```
-
-## `POST /explain` Request
-
-```json
-{
-  "shap_local": {"age": 0.42, "bmi": -0.18},
-  "feature_names": ["age", "bmi"],
-  "domain_context": "Medical prediction model for diabetes progression.",
-  "instance_values": {"age": 55, "bmi": 28.5},
-  "predicted_value": 172.3,
-  "sr_explanation": "The model increases with age and decreases sharply with high BMI.",
-  "prototypes": [...],
-  "use_validator": true,
-  "use_critic": true,
-  "max_rounds": 3,
-  "top_k": 3
-}
+ruff check .
+vulture
 ```
 
 ## Citing
 
 If you are using SIMPACT-X please cite:
 ```
-TODO
-Elisabeth Mayrhuber and Stephan Winkler
-ECPLF Paper
-DOI: 12.3456/cool-stuff TODO!
+# simpact-x
+
+Local explanations for single predictions of a regression model.
+
+For one instance, simpact-x computes KernelSHAP values and finds similar
+training rows (prototypes). An LLM turns them into one paragraph of plain
+text. The text is then checked against the SHAP values with the Explanation
+Fidelity score:
+
+    EF = (direction accuracy + top-k coverage + (rank correlation + 1) / 2) / 3
+
+- direction accuracy: stated direction (increases/decreases) matches the SHAP sign
+- top-k coverage: the k most important features are mentioned
+- rank correlation: features are mentioned in order of importance
+
+If EF is below 0.7, the wrong directions and missing features are listed in
+the next prompt and the LLM writes the paragraph again, up to 3 rounds. The
+check is computed from the text, there is no second LLM.
+
+The model to explain is passed as a prediction function, or over REST as an
+expression string such as a symbolic regression result. A validated global
+explanation of the model (for example from symex) can be passed along and is
+then given to the LLM as background.
+
+The folder is called `simpact-x`, the Python package `simpactx`.
+
+## Install
+
+Python 3.10 or newer.
+
+```bash
+pip install -e ".[api]"
+```
+
+The LLM is an Ollama model built from `infra/llm/local/Modelfile`:
+
+```bash
+ollama pull llama3
+ollama create llama3-local -f infra/llm/local/Modelfile
+```
+
+Or start everything in Docker (API on port 8001):
+
+```bash
+docker compose -f infra/docker-compose.yml up -d --wait
+bash infra/bootstrap_models.sh
+```
+
+## Usage
+
+```python
+from sklearn.datasets import load_diabetes
+from sklearn.linear_model import LinearRegression
+from sklearn.model_selection import train_test_split
+
+from simpactx.explanation.regeneration import regeneration_loop
+from simpactx.impact.prototypes import find_prototypes
+from simpactx.impact.shap_calculator import compute_shap
+from simpactx.llm.client import OllamaClient
+
+data = load_diabetes()
+names = list(data.feature_names)
+X_train, X_test, y_train, y_test = train_test_split(data.data, data.target, random_state=42)
+model = LinearRegression().fit(X_train, y_train)
+
+shap = compute_shap(model.predict, X_train, X_test, instance_idx=0, feature_names=names)
+prototypes = find_prototypes(X_train, y_train, X_test[0], names, k=3)
+
+result = regeneration_loop(
+    shap_local=shap.local_values,
+    feature_names=names,
+    domain_context="Diabetes progression one year after baseline.",
+    explainer=OllamaClient(),
+    predicted_value=float(model.predict(X_test[:1])[0]),
+    prototypes=prototypes,
+)
+print(result.explanation)
+print(result.ef.composite, result.rounds_used)
+```
+
+The same steps over REST (`uvicorn simpactx.api:app --port 8001`):
+
+| Method | Path | Does |
+|---|---|---|
+| GET | `/health` | liveness |
+| POST | `/shap` | SHAP values for one instance of an expression |
+| POST | `/prototypes` | similar training rows |
+| POST | `/explain` | run the explanation loop |
+| POST | `/ef` | score an existing text |
+
+Request and response fields are in `simpactx/schemas.py` and under `/docs`.
+
+## Configuration
+
+| Variable | Default |
+|---|---|
+| `LOCAL_LLM_BASE_URL` | `http://localhost:11436` |
+| `LOCAL_LLM_MODEL` | `llama3-local` |
+| `LLM_TIMEOUT_SECONDS` | `120` |
+| `LLM_MAX_RETRIES` | `3` |
+
+## Tests
+
+The tests do not need Ollama: the LLM is replaced by a fake.
+
+```
+@conference{aa9ac42abfba42c290ae850961203ccc,
+title = "SIMPACT-X: Enhancing Transparency in Precision Livestock Farming through Data-Supported Explanations",
+author = "Mayrhuber, \{Elisabeth Maria\} and Stephan Winkler",
+year = "2026",
+month = sep,
+day = "18",
+language = "English",
+pages = "157--160",
+note = "12th European Conference on Precision Livestock Farming, ECPLF ; Conference date: 14-09-2026 Through 17-09-2026",
+url = "https://www.ecplf2026.com/",
+
+}
 ```

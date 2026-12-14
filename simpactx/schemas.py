@@ -1,15 +1,10 @@
-"""Pydantic request/response schemas for the simpactx REST API."""
 from __future__ import annotations
-
-from typing import Optional
 
 from pydantic import BaseModel
 
 
-# ── SHAP ───────────────────────────────────────────────────────────────────────────────
-
 class SHAPRequest(BaseModel):
-    expression_str: str            # SR expression evaluated as predict_fn
+    expression_str: str
     feature_names: list[str]
     X_train: list[list[float]]
     X_test: list[list[float]]
@@ -22,18 +17,16 @@ class SHAPResponse(BaseModel):
     local_values: dict[str, float]
 
 
-# ── Prototypes ───────────────────────────────────────────────────────────────────────────
-
 class PrototypesRequest(BaseModel):
     X_train: list[list[float]]
     y_train: list[float]
     instance: list[float]
     feature_names: list[str]
     k: int = 3
-    shap_local: Optional[dict[str, float]] = None
+    shap_local: dict[str, float] | None = None
     top_k_shap: int = 8
-    groups: Optional[list] = None
-    instance_group: Optional[str] = None
+    groups: list | None = None
+    instance_group: str | None = None
 
 
 class PrototypeItem(BaseModel):
@@ -43,15 +36,13 @@ class PrototypeItem(BaseModel):
     distance_to_instance: float
 
 
-# ── Local explanation (regeneration loop) ─────────────────────────────────────────────
-
 class LocalExplainRequest(BaseModel):
     shap_local: dict[str, float]
     feature_names: list[str]
     domain_context: str
     instance_values: dict[str, float] = {}
-    predicted_value: Optional[float] = None
-    sr_explanation: Optional[str] = None
+    predicted_value: float | None = None
+    sr_explanation: str | None = None
     prototypes: list[PrototypeItem] = []
     use_validator: bool = True
     max_rounds: int = 3
@@ -77,7 +68,7 @@ class EFResponse(BaseModel):
 
 class LocalExplainResponse(BaseModel):
     explanation: str
-    ef: Optional[EFResponse]
+    ef: EFResponse | None
     rounds_used: int
     converged: bool
     latency_s: float

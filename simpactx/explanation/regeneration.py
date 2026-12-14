@@ -1,64 +1,42 @@
-"""Self-correcting regeneration loop (SIMPACT-X core).
+"""Self-correcting loop for local explanations.
 
-Each round:
-  1. Explainer LLM generates a natural-language explanation from local SHAP values.
-  2. EF validator (deterministic): compute Explanation Fidelity against SHAP ground truth.
-  3. If EF is below threshold, feed back the exact wrong-direction features and
-     missing top-k features and regenerate with targeted feedback.
-
-Feedback is entirely deterministic — derived from SHAP values, not from a second LLM.
-The explainer is the only LLM role in this pipeline.
+Each round the LLM writes an explanation from the local SHAP values. The
+explanation fidelity (EF) of the text is computed against those SHAP values.
+Below the threshold, the wrong directions and missing features are fed back
+and the LLM writes the explanation again. The feedback is computed, there is
+no second LLM.
 """
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from typing import Optional
+from dataclasses import dataclass
 
-from simpactx.fidelity.explanation_fidelity import (
-    EFResult,
-    compute_explanation_fidelity,
-)
+from simpactx.fidelity.explanation_fidelity import EFResult, compute_explanation_fidelity
 
 EF_THRESHOLD = 0.7
 MAX_ROUNDS = 3
 
 
 @dataclass
-class RegenerationRound:
-    round_idx: int
-    explanation: str
-    ef: Optional[EFResult] = None
-
-
-@dataclass
 class RegenerationResult:
     explanation: str
-    ef: Optional[EFResult]
+    ef: EFResult | None
     rounds_used: int
     converged: bool
     latency_s: float
-    history: list[RegenerationRound] = field(default_factory=list)
 
 
 def build_shap_explanation_prompt(
     shap_local: dict[str, float],
-    feature_names: list[str],
     domain_context: str,
     instance_values: dict[str, float] | None = None,
     predicted_value: float | None = None,
     top_k: int = 3,
     sr_explanation: str | None = None,
-    prototypes=None,           # list[Prototype] from simpactx.impact.prototypes
-    target_unit: str = "",
+    prototypes=None,
 ) -> str:
-    """Build the base prompt for local SHAP explanation generation.
-
-    Optionally enriches the prompt with:
-    - sr_explanation: the globally faithful SR description (from the symex
-      refinement loop), giving the LLM a verified mechanistic backbone.
-    - prototypes: nearest training examples for contextualisation.
-    """
+    """Prompt for the first round. sr_explanation is the validated global
+    explanation of the SR model, prototypes are similar training rows."""
     ranked = sorted(shap_local.items(), key=lambda kv: abs(kv[1]), reverse=True)
     shap_lines = []
     for name, value in ranked[: max(top_k, 3)]:
@@ -72,7 +50,6 @@ def build_shap_explanation_prompt(
     if predicted_value is not None:
         parts.append(f"Predicted value: {predicted_value:.4f}\n")
 
-    # Mechanistic backbone from the SR refinement loop (symex → SIMPACT-X bridge).
     if sr_explanation:
         parts.append(
             "Mathematically validated global model explanation:\n"
@@ -83,9 +60,7 @@ def build_shap_explanation_prompt(
     parts.append("Feature attributions (local SHAP):\n" + "\n".join(shap_lines) + "\n")
 
     if prototypes:
-        # Show only the top-k SHAP features in each prototype to keep the sentence focused.
-        top_feat_names = [name for name, _ in ranked[:max(top_k, 3)]]
-        unit_str = f" {target_unit}" if target_unit else ""
+        top_feat_names = [name for name, _ in ranked[: max(top_k, 3)]]
         proto_lines = []
         for i, p in enumerate(prototypes, start=1):
             fvals = ", ".join(
@@ -95,7 +70,7 @@ def build_shap_explanation_prompt(
             )
             proto_lines.append(
                 f"  Example {i} (distance {p.distance_to_instance:.2f}): "
-                f"{fvals}, outcome {p.target_value:.1f}{unit_str}"
+                f"{fvals}, outcome {p.target_value:.1f}"
             )
         parts.append("Similar training examples:\n" + "\n".join(proto_lines) + "\n")
 
@@ -115,11 +90,7 @@ def build_shap_explanation_prompt(
     return "\n".join(parts)
 
 
-def build_regeneration_prompt(
-    base_prompt: str,
-    previous_explanation: str,
-    ef_feedback: str,
-) -> str:
+def build_regeneration_prompt(base_prompt: str, previous_explanation: str, ef_feedback: str) -> str:
     feedback = ef_feedback or "The explanation did not meet the quality bar."
     return (
         f"{base_prompt}\n"
@@ -130,8 +101,8 @@ def build_regeneration_prompt(
     )
 
 
-def _ef_feedback_text(ef: EFResult, shap_local: dict[str, float]) -> str:
-    lines: list[str] = []
+def ef_feedback_text(ef: EFResult, shap_local: dict[str, float]) -> str:
+    lines = []
     for name in ef.wrong_direction_features:
         actual = "increases" if shap_local.get(name, 0) > 0 else "decreases"
         lines.append(
@@ -161,21 +132,15 @@ def regeneration_loop(
     sr_explanation: str | None = None,
     prototypes=None,
 ) -> RegenerationResult:
-    """Self-correcting local explanation loop (SIMPACT-X).
+    """Generate a local explanation, regenerating with EF feedback until
+    EF >= ef_threshold or max_rounds is used up; then the best round is returned.
 
-    The explainer LLM generates a natural-language explanation.  Feedback is
-    computed deterministically from SHAP: direction errors and missing top-k
-    features are fed back verbatim so the LLM can correct them.
-
-    sr_explanation: globally faithful SR description from the symex refinement
-      loop.  When provided, it is embedded in the prompt as a mechanistic
-      backbone.
-    prototypes: nearest training examples (from find_prototypes) for context.
+    explainer needs a generate(prompt) method returning an object with .text.
+    With use_validator=False the first explanation is returned unchecked.
     """
     t0 = time.monotonic()
     base_prompt = build_shap_explanation_prompt(
         shap_local=shap_local,
-        feature_names=feature_names,
         domain_context=domain_context,
         instance_values=instance_values,
         predicted_value=predicted_value,
@@ -184,48 +149,28 @@ def regeneration_loop(
         prototypes=prototypes,
     )
 
-    history: list[RegenerationRound] = []
     prompt = base_prompt
     best_explanation = ""
-    best_ef: Optional[EFResult] = None
+    best_ef = None
     best_score = -1.0
 
     for round_idx in range(max_rounds):
         explanation = explainer.generate(prompt).text
 
-        ef: Optional[EFResult] = None
-        if use_validator:
-            ef = compute_explanation_fidelity(
-                explanation, shap_local, feature_names, k=top_k
-            )
+        if not use_validator:
+            return RegenerationResult(explanation, None, 1, True, time.monotonic() - t0)
 
-        history.append(RegenerationRound(round_idx, explanation, ef))
-
-        score = ef.composite if ef is not None else 0.0
-        if score > best_score:
-            best_score = score
+        ef = compute_explanation_fidelity(explanation, shap_local, feature_names, k=top_k)
+        if ef.composite > best_score:
+            best_score = ef.composite
             best_explanation = explanation
             best_ef = ef
 
-        ef_ok = (not use_validator) or (ef is not None and ef.composite >= ef_threshold)
-        if ef_ok:
-            return RegenerationResult(
-                explanation=explanation,
-                ef=ef,
-                rounds_used=round_idx + 1,
-                converged=True,
-                latency_s=time.monotonic() - t0,
-                history=history,
-            )
+        if ef.composite >= ef_threshold:
+            return RegenerationResult(explanation, ef, round_idx + 1, True, time.monotonic() - t0)
 
-        ef_fb = _ef_feedback_text(ef, shap_local) if ef is not None else ""
-        prompt = build_regeneration_prompt(base_prompt, explanation, ef_fb)
+        prompt = build_regeneration_prompt(
+            base_prompt, explanation, ef_feedback_text(ef, shap_local)
+        )
 
-    return RegenerationResult(
-        explanation=best_explanation,
-        ef=best_ef,
-        rounds_used=max_rounds,
-        converged=False,
-        latency_s=time.monotonic() - t0,
-        history=history,
-    )
+    return RegenerationResult(best_explanation, best_ef, max_rounds, False, time.monotonic() - t0)
